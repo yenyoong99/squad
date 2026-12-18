@@ -1,9 +1,14 @@
-import { teamsChannel } from "@grok/agent-sdk/channels/teams";
+import { teamsChannel, type TeamsAccessPolicy } from "@grok/agent-sdk/channels/teams";
+import { ownerOnly } from "../lib/teams-allowlist.js";
+
+const policy: TeamsAccessPolicy = { respondTo: "author" };
 
 export default teamsChannel({
   reply: { mode: "stream" },
   toolApprovals: true,
-  policy: { respondTo: "author" },
+  policy,
+  onAppMention: ownerOnly("mention", policy),
+  onDirectMessage: ownerOnly("directMessage", policy),
   toolLabels: {
     squad_send: "Briefing the coordinator",
     squad_status: "Checking the agent team",

@@ -4,22 +4,46 @@ import * as z from "zod/v4";
 import {
   ACTIVE_RUN_STATUSES,
   SquadApiError,
+  createProject,
+  followUp,
   getAgent,
+  getProject,
   latestRun,
-  messageChat,
+  newProjectId,
   steerAgent,
 } from "../lib/squad-api.js";
-import { conversationKeyForSession, readState, writeState } from "../lib/squad-state.js";
+import { conversationKeyForSession, deleteState, readState, writeState, type SquadState } from "../lib/squad-state.js";
 import squadWatch from "../reminders/squad_watch.js";
+
+function projectName(message: string) {
+  const firstLine = message.split("\n")[0].trim();
+  return `Teams: ${firstLine.length > 80 ? `${firstLine.slice(0, 79)}…` : firstLine}`;
+}
+
+type Delivery = "new_project" | "new_run" | "steered" | "queued";
+
+async function sendToCoordinator(agentId: string, message: string): Promise<{ delivery: Delivery; runId?: string }> {
+  const busy = ACTIVE_RUN_STATUSES.has((await latestRun(await getAgent(agentId)))?.status ?? "");
+  if (!busy) {
+    try {
+      const res = await followUp(agentId, message);
+      return { delivery: "new_run", runId: res.run.id };
+    } catch (err) {
+      if (!(err instanceof SquadApiError && err.code === "agent_busy")) throw err;
+    }
+  }
+  const steer = await steerAgent(agentId, message);
+  return { delivery: steer.delivery, runId: steer.runId };
+}
 
 export default defineTool({
   description: prompt`
     Hand a task, follow-up, or correction to this conversation's coordinator agent.
-    The coordinator plans the work and delegates it to worker agents in the team's
-    Cursor Project. The first call in a conversation opens the coordinator; later
-    calls continue it. While the coordinator is busy, the message is steered into
-    its running turn. Write the message as a complete brief the coordinator can act
-    on alone: goal, repository, constraints, and what "done" means.
+    The first call in a conversation creates a Cursor Project whose coordinator plans
+    the work and delegates it to worker agents; later calls continue that coordinator.
+    While the coordinator is busy, the message is steered into its running turn.
+    Write the message as a complete brief the coordinator can act on alone: goal,
+    repository, constraints, and what "done" means.
   `,
   inputSchema: z.object({
     message: z.string().min(1).describe("The full brief or follow-up for the coordinator."),
@@ -27,41 +51,37 @@ export default defineTool({
   effect: "write",
   needsApproval: true,
   async execute({ message }, ctx) {
+    const kv = ctx.host.kv;
     const conversationKey = conversationKeyForSession(ctx.session);
-    const state = await readState(ctx.host.kv, conversationKey);
+    let state = await readState(kv, conversationKey);
 
-    let delivery: "new_run" | "steered" | "queued" = "new_run";
-    let runId: string | undefined;
-    let chatId = state?.chatId;
-    let chatUrl = state?.chatUrl;
-
-    const coordinatorBusy = state
-      ? ACTIVE_RUN_STATUSES.has((await latestRun(await getAgent(state.chatId)))?.status ?? "")
-      : false;
-
-    if (state && coordinatorBusy) {
-      const steer = await steerAgent(state.chatId, message);
-      delivery = steer.delivery;
-      runId = steer.runId;
-    } else {
-      try {
-        const res = await messageChat(conversationKey, message);
-        chatId = res.chat.id;
-        chatUrl = res.chat.url;
-        runId = res.run.id;
-      } catch (err) {
-        if (!(err instanceof SquadApiError && err.code === "agent_busy" && state)) throw err;
-        const steer = await steerAgent(state.chatId, message);
-        delivery = steer.delivery;
-        runId = steer.runId;
-      }
+    if (state?.created && (await getAgent(state.coordinatorAgentId)).status === "ARCHIVED") {
+      state = undefined;
     }
 
-    await writeState(ctx.host.kv, conversationKey, {
-      chatId: chatId!,
-      chatUrl: chatUrl!,
-      deliveredRunId: state?.deliveredRunId,
-    });
+    let result: { delivery: Delivery; runId?: string };
+    if (!state || !state.created) {
+      const projectId = state?.projectId ?? newProjectId();
+      const pending: SquadState = { projectId, coordinatorAgentId: projectId, url: "", created: false };
+      await writeState(kv, conversationKey, pending);
+      try {
+        const res = await createProject(projectId, projectName(message), message);
+        state = { ...pending, coordinatorAgentId: res.project.coordinatorAgentId, url: res.project.url, created: true };
+        result = { delivery: "new_project", runId: res.run.id };
+      } catch (err) {
+        if (!(err instanceof SquadApiError && err.code === "project_id_conflict")) {
+          await deleteState(kv, conversationKey);
+          throw err;
+        }
+        // An earlier attempt created the Project, and its prompt already carried this message.
+        const project = await getProject(projectId);
+        state = { ...pending, coordinatorAgentId: project.coordinatorAgentId, url: project.url, created: true };
+        result = { delivery: "new_project" };
+      }
+      await writeState(kv, conversationKey, state);
+    } else {
+      result = await sendToCoordinator(state.coordinatorAgentId, message);
+    }
 
     const continuationToken = ctx.session.continuationKey;
     const reminders = ctx.host.reminders;
@@ -82,6 +102,6 @@ export default defineTool({
       }
     }
 
-    return { chatUrl: chatUrl!, runId: runId ?? null, delivery, watching };
+    return { projectUrl: state.url, runId: result.runId ?? null, delivery: result.delivery, watching };
   },
 });

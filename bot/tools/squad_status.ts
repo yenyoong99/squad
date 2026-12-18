@@ -1,7 +1,7 @@
 import { prompt } from "@grok/agent-sdk";
 import { defineTool } from "@grok/agent-sdk/tools";
 import * as z from "zod/v4";
-import { ACTIVE_RUN_STATUSES, getAgent, latestRun, listChatWorkers, type Run } from "../lib/squad-api.js";
+import { ACTIVE_RUN_STATUSES, getAgent, latestRun, listProjectWorkers, type Run } from "../lib/squad-api.js";
 import { conversationKeyForSession, readState, writeState } from "../lib/squad-state.js";
 
 const MAX_RESULT_CHARS = 4000;
@@ -25,16 +25,16 @@ export default defineTool({
   async execute(_input, ctx) {
     const conversationKey = conversationKeyForSession(ctx.session);
     const state = await readState(ctx.host.kv, conversationKey);
-    if (!state) return { started: false };
+    if (!state?.created) return { started: false };
 
-    const coordinator = await getAgent(state.chatId);
+    const coordinator = await getAgent(state.coordinatorAgentId);
     const run = await latestRun(coordinator);
     const runDone = run !== undefined && !ACTIVE_RUN_STATUSES.has(run.status);
     if (runDone && run.result !== undefined && run.id !== state.deliveredRunId) {
       await writeState(ctx.host.kv, conversationKey, { ...state, deliveredRunId: run.id });
     }
 
-    const workers = await listChatWorkers(state.chatId);
+    const workers = await listProjectWorkers(state.projectId);
     const workerRows = await Promise.all(
       workers.map(async (w) => {
         const wRun = await latestRun(w);
@@ -52,7 +52,7 @@ export default defineTool({
       started: true,
       coordinator: {
         status: coordinator.status,
-        url: state.chatUrl,
+        url: state.url,
         latestRunStatus: run?.status ?? null,
         latestReply: run?.result?.slice(0, MAX_RESULT_CHARS) ?? null,
         prs: prLinks(run),
