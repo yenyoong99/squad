@@ -11,7 +11,7 @@ export default defineAgent({
   hosting: {
     secretNames: [
       "SQUAD_API_KEY",
-      "SQUAD_PROJECT_ID",
+      "SQUAD_ALLOWED_TEAMS_USERS",
       "TEAMS_APP_ID",
       "TEAMS_APP_PASSWORD",
       "TEAMS_TENANT_ID",

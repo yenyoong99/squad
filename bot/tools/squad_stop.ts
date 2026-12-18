@@ -1,7 +1,7 @@
 import { prompt } from "@grok/agent-sdk";
 import { defineTool } from "@grok/agent-sdk/tools";
 import * as z from "zod/v4";
-import { ACTIVE_RUN_STATUSES, cancelRun, getAgent, latestRun, listChatWorkers, type Agent } from "../lib/squad-api.js";
+import { ACTIVE_RUN_STATUSES, cancelRun, getAgent, latestRun, listProjectWorkers, type Agent } from "../lib/squad-api.js";
 import { conversationKeyForSession, readState } from "../lib/squad-state.js";
 
 async function cancelActive(agent: Agent): Promise<string | null> {
@@ -24,15 +24,15 @@ export default defineTool({
   needsApproval: true,
   async execute({ includeWorkers }, ctx) {
     const state = await readState(ctx.host.kv, conversationKeyForSession(ctx.session));
-    if (!state) return { started: false };
+    if (!state?.created) return { started: false };
 
-    const coordinator = await getAgent(state.chatId);
+    const coordinator = await getAgent(state.coordinatorAgentId);
     const cancelled: { agent: string; runId: string }[] = [];
     const coordinatorRun = await cancelActive(coordinator);
     if (coordinatorRun) cancelled.push({ agent: "coordinator", runId: coordinatorRun });
 
     if (includeWorkers) {
-      for (const worker of await listChatWorkers(state.chatId, 100)) {
+      for (const worker of await listProjectWorkers(state.projectId, 100)) {
         const runId = await cancelActive(worker);
         if (runId) cancelled.push({ agent: worker.name ?? worker.id, runId });
       }
